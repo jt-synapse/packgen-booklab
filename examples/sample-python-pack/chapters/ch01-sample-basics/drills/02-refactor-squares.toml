@@ -1,0 +1,42 @@
+schema_version = 1
+
+[meta]
+id = "ch01-02-refactor-squares"
+title = "Refactor Loop into a List Comprehension"
+concept_tag = "list-comprehensions"
+archetype = "refactor"
+difficulty = 1
+book_section = "List Comprehensions"
+optional_packages = []
+
+[prompt]
+statement = """
+Refactor `squares(n)` from a `for` loop with `.append()` into a concise list comprehension.
+"""
+hints = [
+  "Replace the accumulator list and loop with `[x * x for x in range(n)]`.",
+]
+
+[code]
+starter_code = """
+def squares(n):
+    res = []
+    for x in range(n):
+        res.append(x * x)
+    return res
+"""
+solution_code = """
+def squares(n):
+    return [x * x for x in range(n)]
+"""
+test_code = """
+>>> squares(4)
+[0, 1, 4, 9]
+>>> squares(0)
+[]
+"""
+
+[ast_rules]
+require_nodes = ["ListComp"]
+forbid_nodes = ["For"]
+forbid_calls = ["append"]

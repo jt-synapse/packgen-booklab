@@ -1,0 +1,26 @@
+# Copyrighted textbook PDFs & workspace design notes
+*.pdf
+design_concept.md
+
+# Generated/intermediate curriculum & agent working files
+.work/
+curriculum/
+.superpowers/
+
+# Secrets & environment
+.env
+.env.*
+
+# Python & tooling caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Databases & OS artifacts
+*.db
+.DS_Store

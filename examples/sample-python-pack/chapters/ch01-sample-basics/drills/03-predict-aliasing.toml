@@ -1,0 +1,40 @@
+schema_version = 1
+
+[meta]
+id = "ch01-03-predict-aliasing"
+title = "Predict Tuple Augmented Assignment Behavior"
+concept_tag = "tuple-immutability-aliasing"
+archetype = "predict"
+difficulty = 2
+book_section = "Tuples and Mutable Elements"
+optional_packages = []
+
+[prompt]
+statement = """
+Trace what happens when augmented assignment (`+=`) targets a mutable list nested inside an immutable tuple.
+"""
+hints = [
+  "Python first evaluates `t[2].__iadd__([50, 60])` and then attempts tuple item assignment.",
+]
+
+[predict]
+snippet = """
+t = (1, 2, [30, 40])
+t[2] += [50, 60]
+"""
+question = "What happens to `t` after executing this snippet?"
+answer_mode = "choice"
+choices = [
+  "Raises TypeError and leaves t unchanged as (1, 2, [30, 40])",
+  "Raises TypeError AND mutates t to (1, 2, [30, 40, 50, 60])",
+  "Succeeds and sets t to (1, 2, [30, 40, 50, 60])",
+]
+correct_choice = 1
+expected_exception = "TypeError"
+explanation = "In-place list extension succeeds before tuple item assignment raises TypeError."
+
+[inspect]
+script = """
+import inspect_kit
+inspect_kit.emit("bytecode", inspect_kit.bytecode("t[2] += [50, 60]"))
+"""

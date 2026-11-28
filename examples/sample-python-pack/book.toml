@@ -1,0 +1,11 @@
+schema_version = 1
+id = "sample-python-pack"
+title = "Sample Python Pack"
+language = "python"
+profile = "generic-python"
+min_runtime_version = "3.10"
+optional_packages = []
+
+chapters = [
+  "ch01-sample-basics",
+]

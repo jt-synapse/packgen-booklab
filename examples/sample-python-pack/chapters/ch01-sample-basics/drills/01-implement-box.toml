@@ -1,0 +1,66 @@
+schema_version = 1
+
+[meta]
+id = "ch01-01-implement-box"
+title = "Implement a Pythonic Box Container"
+concept_tag = "sequence-protocol-getitem"
+archetype = "implement"
+difficulty = 1
+book_section = "Pythonic Sequence Protocols"
+optional_packages = []
+
+[prompt]
+statement = """
+Implement `Box` with `__len__` and `__getitem__` so instances support
+`len(box)`, indexing, slicing, iteration, `reversed(box)`, and `in`.
+"""
+hints = [
+  "Store a list copy of `items` on `self._items` inside `__init__`.",
+  "Delegate `__getitem__(self, index)` to `self._items[index]` so slicing works automatically.",
+]
+
+[code]
+starter_code = """
+class Box:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __len__(self):
+        raise NotImplementedError
+
+    def __getitem__(self, index):
+        raise NotImplementedError
+"""
+solution_code = """
+class Box:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __len__(self):
+        return len(self._items)
+
+    def __getitem__(self, index):
+        return self._items[index]
+"""
+test_code = """
+>>> b = Box(["a", "b", "c"])
+>>> len(b)
+3
+>>> b[0]
+'a'
+>>> b[1:]
+['b', 'c']
+>>> list(reversed(b))
+['c', 'b', 'a']
+>>> 'b' in b
+True
+"""
+
+[inspect]
+script = """
+import inspect_kit
+
+b1 = submission.Box([1, 2, 3])
+b2 = submission.Box([1, 2, 3])
+inspect_kit.emit("memory", inspect_kit.memory({"b1": b1, "b2": b2}))
+"""

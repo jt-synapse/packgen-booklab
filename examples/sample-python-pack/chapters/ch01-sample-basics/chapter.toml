@@ -1,0 +1,27 @@
+schema_version = 1
+id = "ch01"
+number = 1
+title = "Sample Python Basics"
+slug = "sample-basics"
+source_file = "sample-basics.pdf"
+
+drills = [
+  "01-implement-box.toml",
+  "02-refactor-squares.toml",
+  "03-predict-aliasing.toml",
+]
+
+[[concepts]]
+tag = "sequence-protocol-getitem"
+title = "Sequence Protocol with __len__ and __getitem__"
+prerequisites = []
+
+[[concepts]]
+tag = "list-comprehensions"
+title = "Idiomatic List Comprehensions"
+prerequisites = ["sequence-protocol-getitem"]
+
+[[concepts]]
+tag = "tuple-immutability-aliasing"
+title = "Tuple Immutability and Augmented Assignment"
+prerequisites = ["sequence-protocol-getitem"]
