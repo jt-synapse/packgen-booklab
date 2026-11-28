@@ -37,6 +37,8 @@ from packgen.schemas import (
     HarnessResult,
 )
 from packgen.serializer import (
+    downgrade_malformed_runnable_fences,
+    downgrade_runnable_snippet,
     parse_runnable_snippets,
     replace_runnable_snippet,
     write_book_toml,
@@ -176,7 +178,8 @@ def _verify_and_repair_lesson_snippets(
     verifier: Verifier,
     config: GenerateConfig,
 ) -> tuple[str, int]:
-    """Verify every runnable fence in lesson_md and run bounded snippet repair."""
+    """Verify every runnable fence in lesson_md; repair or downgrade unrunnable ones."""
+    lesson_md = downgrade_malformed_runnable_fences(lesson_md)
     snippets = parse_runnable_snippets(lesson_md)
     repaired_count = 0
 
@@ -189,9 +192,14 @@ def _verify_and_repair_lesson_snippets(
             runtime_bin=config.runtime_bin,
             timeout_s=config.timeout_s,
         )
-        if res.missing_optional_packages or res.passed:
+        if res.missing_optional_packages:
+            if not config.allow_unverified_optional:
+                lesson_md = downgrade_runnable_snippet(lesson_md, snippet.id)
+            continue
+        if res.passed:
             continue
 
+        repaired_ok = False
         for _ in range(config.max_retries):
             rep_sys, rep_usr = build_snippet_repair_prompts(current_snippet, res)
             repaired = provider.generate_structured(rep_sys, rep_usr, RepairedSnippet)
@@ -204,12 +212,18 @@ def _verify_and_repair_lesson_snippets(
                 timeout_s=config.timeout_s,
             )
             current_snippet = current_snippet.model_copy(update={"code": candidate_code})
+            if res.missing_optional_packages:
+                if not config.allow_unverified_optional:
+                    lesson_md = downgrade_runnable_snippet(lesson_md, snippet.id)
+                break
             if res.passed:
                 lesson_md = replace_runnable_snippet(lesson_md, snippet.id, candidate_code)
                 repaired_count += 1
+                repaired_ok = True
                 break
-            if res.missing_optional_packages:
-                break
+
+        if not repaired_ok and not res.missing_optional_packages:
+            lesson_md = downgrade_runnable_snippet(lesson_md, snippet.id)
 
     return lesson_md, repaired_count
 
@@ -265,6 +279,18 @@ def _verify_drill_candidate(
         return _GateOutcome(
             passed=False,
             failure_reason=f"{label}:\n{format_harness_diagnostics(primary_res)}",
+            harness_result=primary_res,
+        )
+
+    if archetype in ("implement", "refactor") and (
+        primary_res.test_results is None or primary_res.test_results.total <= 0
+    ):
+        return _GateOutcome(
+            passed=False,
+            failure_reason=(
+                "solution_code executed 0 tests; code.test_code must contain "
+                "at least one doctest, assert, or test_* function"
+            ),
             harness_result=primary_res,
         )
 

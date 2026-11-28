@@ -992,3 +992,251 @@ def test_generator_repairs_empty_inspect_predict_and_corrupted_resume_drill(
     assert res2[0].verified_drills == ["01-tuple-aug.toml"]
     assert validate_pack(out_dir, python_bin=sys.executable).passed is True
 
+
+def test_generator_downgrades_unrepairable_and_missing_optional_lesson_snippets(
+    tmp_path: Path,
+) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Downgrade Snippets _ Sample Book.pdf",
+        "1. Downgrade Snippets",
+        "S1",
+        "Intro.",
+        "S2",
+        "Details.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "downgrade-book"
+    work_dir = tmp_path / ".work" / "downgrade-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="seq-protocol", title="Basics", prerequisites=[])],
+        lesson_md=(
+            "# Downgrade Snippets\n\n"
+            '```python runnable id="ch01-ex01"\n'
+            "print(1 / 0)\n"
+            "```\n\n"
+            '```python runnable id="ch01-ex02" requires="nonexistent_pkg_999"\n'
+            "import nonexistent_pkg_999\n"
+            "```\n\n"
+            '```python runnable id="ch01-ex03"\n'
+            "print('still runnable')\n"
+            "```\n"
+        ),
+        drill_plans=[
+            DrillPlanItem(
+                slug="box-len",
+                title="Implement Box",
+                concept_tag="seq-protocol",
+                archetype="implement",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Implement Box.",
+            )
+        ],
+    )
+
+    snippet_repairs = {"n": 0}
+
+    def handler(_sys: str, user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is RepairedSnippet:
+            # Never repair missing-optional snippet; only attempt ch01-ex01 and still fail
+            assert "ch01-ex01" in user
+            snippet_repairs["n"] += 1
+            return RepairedSnippet(code="print(undefined_name)")
+        if model is DrillSpec:
+            return _make_valid_implement_drill("ch01-01-box-len")
+        raise AssertionError(f"Unexpected call {model}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+        max_retries=1,
+        allow_unverified_optional=False,
+    )
+    results = generate_book_pack(pdf_dir, provider, cfg)
+    assert snippet_repairs["n"] == 1
+    assert results[0].repaired_count == 0
+
+    lesson_text = (
+        out_dir / "chapters" / results[0].chapter_dir_name / "lesson.md"
+    ).read_text(encoding="utf-8")
+    assert 'id="ch01-ex01"' not in lesson_text
+    assert 'id="ch01-ex02"' not in lesson_text
+    assert 'id="ch01-ex03"' in lesson_text
+    assert "print(1 / 0)" in lesson_text
+    assert "import nonexistent_pkg_999" in lesson_text
+
+    report = validate_pack(out_dir, python_bin=sys.executable, strict_optional=True)
+    assert report.passed is True
+
+
+def test_generator_handles_malformed_runnable_fence_without_id(tmp_path: Path) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Malformed Fence _ Sample Book.pdf",
+        "1. Malformed Fence",
+        "S1",
+        "Intro.",
+        "S2",
+        "Details.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "malformed-book"
+    work_dir = tmp_path / ".work" / "malformed-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="seq-protocol", title="Basics", prerequisites=[])],
+        lesson_md=(
+            "# Malformed Fence\n\n"
+            "```python runnable\n"
+            "print('missing id')\n"
+            "```\n\n"
+            '```python runnable id="   "\n'
+            "print('blank id')\n"
+            "```\n\n"
+            '```python runnable id="ch01-ex01"\n'
+            "print('valid id')\n"
+            "```\n"
+        ),
+        drill_plans=[
+            DrillPlanItem(
+                slug="box-len",
+                title="Implement Box",
+                concept_tag="seq-protocol",
+                archetype="implement",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Implement Box.",
+            )
+        ],
+    )
+
+    def handler(_sys: str, _user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is DrillSpec:
+            return _make_valid_implement_drill("ch01-01-box-len")
+        raise AssertionError(f"Unexpected call {model}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+    )
+    results = generate_book_pack(pdf_dir, provider, cfg)
+    lesson_text = (
+        out_dir / "chapters" / results[0].chapter_dir_name / "lesson.md"
+    ).read_text(encoding="utf-8")
+    assert "```python runnable\n" not in lesson_text
+    assert 'id="   "' not in lesson_text
+    assert "print('missing id')" in lesson_text
+    assert '```python runnable id="ch01-ex01"' in lesson_text
+
+    report = validate_pack(out_dir, python_bin=sys.executable)
+    assert report.passed is True
+
+
+def test_generator_rejects_and_repairs_or_quarantines_zero_test_refactor_drill(
+    tmp_path: Path,
+) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Zero Tests _ Sample Book.pdf",
+        "1. Zero Tests",
+        "S1",
+        "List comprehensions.",
+        "S2",
+        "More details.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "zero-test-book"
+    work_dir = tmp_path / ".work" / "zero-test-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="listcomps", title="Listcomps", prerequisites=[])],
+        lesson_md='# Zero Tests\n\n```python runnable id="ch01-ex01"\nprint("ok")\n```\n',
+        drill_plans=[
+            DrillPlanItem(
+                slug="repaired-comp",
+                title="Repaired Comp",
+                concept_tag="listcomps",
+                archetype="refactor",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Use listcomp with real tests.",
+                ast_rule_intent="Require ListComp, forbid For.",
+            ),
+            DrillPlanItem(
+                slug="always-zero-tests",
+                title="Always Zero Tests",
+                concept_tag="listcomps",
+                archetype="refactor",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Never gets real tests.",
+                ast_rule_intent="Require ListComp, forbid For.",
+            ),
+        ],
+    )
+
+    repaired_attempts = {"n": 0}
+    repair_users: list[str] = []
+
+    def handler(_sys: str, user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is DrillSpec:
+            if "ch01-01-repaired-comp" in user:
+                repaired_attempts["n"] += 1
+                if repaired_attempts["n"] == 1:
+                    d = _make_valid_refactor_drill("ch01-01-repaired-comp")
+                    assert d.code is not None
+                    d.code.test_code = "# comment-only test_code\n"
+                    return d
+                repair_users.append(user)
+                return _make_valid_refactor_drill("ch01-01-repaired-comp")
+            if "ch01-02-always-zero-tests" in user:
+                d = _make_valid_refactor_drill("ch01-02-always-zero-tests")
+                assert d.code is not None
+                d.code.test_code = "# still zero tests\n"
+                return d
+        raise AssertionError(f"Unexpected call {model}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+        max_retries=1,
+    )
+    results = generate_book_pack(pdf_dir, provider, cfg)
+    assert results[0].repaired_count == 1
+    assert results[0].verified_drills == ["01-repaired-comp.toml"]
+    assert results[0].quarantined_drills == ["02-always-zero-tests.toml"]
+    assert len(repair_users) == 1
+    assert "0 tests" in repair_users[0] or "test_code" in repair_users[0]
+
+    failed_dir = work_dir / "failed" / results[0].chapter_dir_name
+    assert (failed_dir / "02-always-zero-tests.toml").is_file()
+    assert (failed_dir / "02-always-zero-tests.toml.diagnostics.json").is_file()
+    assert validate_pack(out_dir, python_bin=sys.executable).passed is True
+
+

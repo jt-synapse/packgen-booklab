@@ -13,6 +13,10 @@ _RUNNABLE_FENCE_RE = re.compile(
     r"(?P<close>^```[ \t]*\r?$)",
     re.MULTILINE | re.DOTALL,
 )
+_RUNNABLE_HEADER_RE = re.compile(
+    r"^(?P<open>```python[ \t]+runnable\b(?P<attrs>[^\r\n]*)(?P<nl>\r?\n|$))",
+    re.MULTILINE,
+)
 _ATTR_RE = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 
 
@@ -73,6 +77,37 @@ def replace_runnable_snippet(lesson_md: str, snippet_id: str, new_code: str) -> 
     if not found:
         raise ValueError(f"Runnable snippet id {snippet_id!r} not found in lesson markdown")
     return updated
+
+
+def downgrade_runnable_snippet(lesson_md: str, snippet_id: str) -> str:
+    """Downgrade a ```python runnable id="..."``` header to a plain ```python fence."""
+    found = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal found
+        attrs = _parse_fence_attrs(match.group("attrs"))
+        if attrs.get("id", "").strip() != snippet_id:
+            return match.group(0)
+        found = True
+        newline = "\r\n" if match.group("open").endswith("\r\n") else "\n"
+        return f"```python{newline}{match.group('code')}{match.group('close')}"
+
+    updated = _RUNNABLE_FENCE_RE.sub(_replace, lesson_md)
+    if not found:
+        raise ValueError(f"Runnable snippet id {snippet_id!r} not found in lesson markdown")
+    return updated
+
+
+def downgrade_malformed_runnable_fences(lesson_md: str) -> str:
+    """Downgrade any ```python runnable fence missing a non-empty id to ```python."""
+
+    def _replace(match: re.Match[str]) -> str:
+        attrs = _parse_fence_attrs(match.group("attrs"))
+        if attrs.get("id", "").strip():
+            return match.group(0)
+        return f"```python{match.group('nl')}"
+
+    return _RUNNABLE_HEADER_RE.sub(_replace, lesson_md)
 
 
 def write_book_toml(book: BookMeta, pack_dir: Path) -> Path:

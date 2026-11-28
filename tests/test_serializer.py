@@ -7,6 +7,8 @@ import pytest
 
 from packgen.schemas import BookMeta, ChapterMeta, ConceptSpec, DrillSpec
 from packgen.serializer import (
+    downgrade_malformed_runnable_fences,
+    downgrade_runnable_snippet,
     parse_runnable_snippets,
     replace_runnable_snippet,
     write_book_toml,
@@ -65,6 +67,16 @@ def test_parse_runnable_snippets_attribute_order_crlf_and_errors() -> None:
     bad_md = '```python runnable requires="numpy"\nimport numpy\n```\n'
     with pytest.raises(ValueError):
         parse_runnable_snippets(bad_md)
+
+    sanitized = downgrade_malformed_runnable_fences(bad_md + '```python runnable id="ok"\nx = 1\n```\n')
+    assert "```python\nimport numpy\n```\n" in sanitized
+    assert [s.id for s in parse_runnable_snippets(sanitized)] == ["ok"]
+
+    downgraded = downgrade_runnable_snippet(sanitized, "ok")
+    assert parse_runnable_snippets(downgraded) == []
+    assert "x = 1" in downgraded
+    with pytest.raises(ValueError):
+        downgrade_runnable_snippet(downgraded, "missing")
 
 
 def test_write_drill_toml_roundtrip_with_triple_quotes_and_unicode(tmp_path: Path) -> None:  # Review Focus #4
