@@ -5,6 +5,7 @@ import contextlib
 import doctest
 import importlib.util
 import io
+import sys
 import traceback
 import types
 from typing import Any
@@ -91,7 +92,7 @@ def _exec_captured(
         try:
             code = compile(source, filename, "exec")
             exec(code, ns)  # noqa: S102
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
             actual_exception = type(exc).__name__
             error_message = f"{actual_exception}: {exc}"
     return stdout_buf.getvalue(), stderr_buf.getvalue(), actual_exception, error_message
@@ -181,7 +182,7 @@ def _run_python_tests(
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         try:
             exec(compile(tree, "<tests>", "exec"), ns)  # noqa: S102
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
             if not count_top_level:
                 total += 1
             failures.append(
@@ -196,7 +197,7 @@ def _run_python_tests(
             total += 1
             try:
                 ns[fn_name]()
-            except Exception as exc:  # noqa: BLE001
+            except (Exception, SystemExit) as exc:  # noqa: BLE001
                 failures.append(
                     {
                         "name": fn_name,
@@ -278,6 +279,7 @@ def run_inspect_script(
     extra_globals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute an inspection script with inspect_kit injected and return emitted panels."""
+    sys.modules["inspect_kit"] = inspect_kit
     inspect_kit.reset_panels()
     ns: dict[str, Any] = {
         "__name__": "__inspect__",
