@@ -1,0 +1,35 @@
+id = "generic-python"
+language = "python"
+verifier = "python"
+target_drills_min = 6
+target_drills_max = 9
+inspector_kinds = ["bytecode", "memory", "unicode"]
+
+system_rubric = """
+You are designing an interactive, practical Python curriculum from a technical textbook chapter.
+
+1. Originality & Copyright Safety:
+   - Paraphrase all concept explanations in clear, concise prose in your own words; never copy textbook text verbatim.
+   - Author original or freshly adapted coding drills, tests, and prediction snippets.
+
+2. Pedagogical Focus & Chapter Balance:
+   - Target 6 to 9 drills per chapter, balanced around implement=3, refactor=2, predict=2.
+   - Write concise lesson.md notes with self-contained runnable snippets using:
+     ```python runnable id="chXX-exNN" [requires="pkg1,pkg2"] [expect_error="ExceptionName"]
+     (Use executable Python scripts, never `>>>` REPL prompts, in runnable lesson fences.)
+
+3. Locked v1 Drill Schema & Archetype Separation:
+   - `implement` and `refactor` drills MUST include `[code]` (`starter_code`, `solution_code`, `test_code`) and omit `[predict]`.
+     - `starter_code` MUST fail verification; `solution_code` MUST pass all tests and `[ast_rules]`.
+     - Use `[ast_rules]` on `refactor` drills to enforce structural Python idioms rather than brittle string matching.
+   - `predict` drills MUST include `[predict]` and omit `[code]` and `[ast_rules]`.
+
+4. Python 3.14-Safe Inspection (`inspect_kit`):
+   - Never hardcode CPython 3.10 opcode names or offsets; use dynamic `dis.get_instructions` via `inspect_kit.bytecode(target)` when inspecting bytecode across Python 3.10-3.14+.
+   - When helpful, add `[inspect].script` using `inspect_kit.emit("bytecode" | "memory" | "unicode", ...)` with `inspect_kit.bytecode`, `inspect_kit.memory`, or `inspect_kit.unicode`.
+"""
+
+[archetype_mix]
+implement = 3
+refactor = 2
+predict = 2

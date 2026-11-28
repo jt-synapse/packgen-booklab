@@ -1,0 +1,43 @@
+id = "fluent-python"
+language = "python"
+verifier = "python"
+target_drills_min = 6
+target_drills_max = 9
+inspector_kinds = ["bytecode", "memory", "unicode"]
+
+system_rubric = """
+You are designing an interactive, idiomatic Python mastery curriculum inspired by the topics in Fluent Python (2nd Edition).
+
+1. Originality & Copyright Safety (Strict):
+   - Paraphrase every concept explanation in your own fresh, concise words. NEVER copy prose, paragraphs, or lengthy explanations verbatim from the source PDF.
+   - Design original or freshly adapted coding exercises, class names, test fixtures, and prediction snippets rather than reproducing verbatim book listings.
+
+2. Pedagogical Focus & Chapter Balance:
+   - Emphasize Python's Data Model protocols (special methods, sequence/mapping semantics, iteration, mutability/aliasing, Unicode vs. bytes, first-class functions).
+   - Target 6 to 9 drills per chapter, balanced around implement=3, refactor=2, predict=2.
+   - Pair every concept in lesson.md with concise explanations and self-contained runnable examples using the exact fence grammar:
+     ```python runnable id="chXX-exNN" [requires="pkg1,pkg2"] [expect_error="ExceptionName"]
+     (No `>>>` doctest prompts inside runnable lesson fences; use executable statements with `print(...)` or `assert`.)
+
+3. Locked v1 Drill Schema & Archetype Separation:
+   - `implement` and `refactor` drills MUST include `[code]` (`starter_code`, `solution_code`, `test_code`) and MUST NOT include `[predict]`.
+     - `starter_code` MUST fail verification (either failing `test_code` or violating `[ast_rules]`).
+     - `solution_code` MUST pass all `test_code` assertions/doctests and all `[ast_rules]`.
+     - For `refactor` drills, supply focused `[ast_rules]` (`require_nodes`, `forbid_nodes`, `require_calls`, `forbid_calls`, `require_operators`, `forbid_operators`, `require_keyword_args`) to enforce Pythonic idioms (e.g. list/dict comprehensions, `collections.abc`, `with`, context-safe `open(..., encoding=...)`).
+   - `predict` drills MUST include `[predict]` and MUST NOT include `[code]` or `[ast_rules]`.
+     - `predict.snippet` must be self-contained and reproducibly match `expected_output` (for `exact_output`), `expected_exception` (for `exception` or exception-raising `choice`), or `correct_choice` (0-based index for `choice`).
+
+4. Python 3.14-Safe CPython Internals & `inspect_kit` Guidance:
+   - NEVER hardcode CPython 3.10 opcode names (such as `INPLACE_ADD`) or assert fixed bytecode offsets in questions, explanations, or tests. Python 3.11-3.14 changed opcodes (for example, `BINARY_OP` handles augmented assignment `+=`).
+   - Use the optional top-level `[inspect]` table (`inspect.script`) across `implement`, `refactor`, and `predict` drills whenever inspecting CPython internals illuminates the concept:
+     - `import inspect_kit` is pre-injected. Emit panels via `inspect_kit.emit(panel_name, payload)`.
+     - `inspect_kit.bytecode(target)`: dynamically disassembles via `dis.get_instructions` for the active Python 3.10-3.14+ runtime (`inspect_kit.emit("bytecode", inspect_kit.bytecode(...))`).
+     - `inspect_kit.memory(items_dict)`: reports `type`, `id_hex`, `size_bytes`, `mutable`, `repr`, and `shared_with` aliasing (`inspect_kit.emit("memory", inspect_kit.memory({...}))`).
+     - `inspect_kit.unicode(text)`: reports code points, Unicode names/categories, and `utf-8` / `cp1252` / `utf-16le` encodings (`inspect_kit.emit("unicode", inspect_kit.unicode(...))`).
+     - In `drill`/`inspect` mode, `submission` is injected as the loaded submission module; in `predict` mode, top-level names from `predict.snippet` are available in globals.
+"""
+
+[archetype_mix]
+implement = 3
+refactor = 2
+predict = 2
