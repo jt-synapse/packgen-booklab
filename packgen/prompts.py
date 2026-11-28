@@ -30,7 +30,7 @@ _INSPECT_KIT_API_SPEC = """
   Example: `inspect_kit.emit("bytecode", inspect_kit.bytecode("t[2] += [50, 60]"))`
 - `inspect_kit.memory(items_dict)`: inspects `{"label": obj, ...}` for `type`, `id_hex`, `size_bytes`, `mutable`, `repr`, and `shared_with` aliasing.
   Example: `inspect_kit.emit("memory", inspect_kit.memory({"a": obj_a, "b": obj_b}))`
-- `inspect_kit.unicode(text, encodings=("utf-8", "cp1252", "utf-16le"))`: inspects Unicode code points, names/categories, and encoded byte hex/lengths.
+- `inspect_kit.unicode(text, encodings=("utf-8", "cp1252", "utf-16le"))`: inspects Unicode code points, names/categories, and encoded byte hex/lengths. `text` MUST be a Python `str` (NEVER pass `bytes`).
   Example: `inspect_kit.emit("unicode", inspect_kit.unicode("café"))`
 - Execution globals inside `[inspect].script`:
   - In `implement` / `refactor` drills: `submission` is injected as the loaded submission module (e.g. `submission.FrenchDeck`).
@@ -51,13 +51,14 @@ Locked v1 `DrillSpec` Schema & Archetype Table Rules (Mandatory):
 - `[code]` (`starter_code`, `solution_code`, `test_code`) is REQUIRED and ONLY allowed when `meta.archetype` is `"implement"` or `"refactor"`. Set `predict` to `null` (`None`).
   - Starter-Must-Fail Rule: `code.starter_code` MUST fail verification (either by failing `code.test_code` or by violating `[ast_rules]`). Never emit a pre-solved `starter_code`.
   - `code.solution_code` MUST pass all tests/doctests in `code.test_code` AND all `[ast_rules]`.
-  - `code.test_code` accepts doctest blocks (`>>> ...`) and/or `def test_*():` functions / top-level `assert` statements executed directly inside the submission module's namespace (do not `import submission`).
+  - `code.test_code` accepts doctest blocks (`>>> ...`) and/or `def test_*():` functions / top-level `assert` statements executed directly inside the submission module's namespace (do not `import submission`). Prefer doctests (`>>> expr\nexpected`) or include explicit diff messages (`assert got == expected, f"got {got!r}"`) so failures are self-explanatory.
 - `[ast_rules]` is optional on `"implement"` and `"refactor"`, and FORBIDDEN (`null`/`None`) on `"predict"`.
   - Supported fields: `require_nodes`, `forbid_nodes`, `require_calls`, `forbid_calls`, `require_operators`, `forbid_operators`, `require_keyword_args` (`[{"call": "...", "kwarg": "..."}]`).
+  - `require_nodes` / `forbid_nodes` MUST contain ONLY exact PascalCase Python `ast` class names (e.g., `ListComp`, `DictComp`, `SetComp`, `GeneratorExp`, `For`, `With`, `Match`, `FunctionDef`)—NEVER lowercase keywords (like `with`) or predicate/bracket syntax (like `FunctionDef[name='__bool__']`). To forbid specific calls (`map`, `filter`, `append`), use `forbid_calls`, NEVER `forbid_nodes: ["Call"]`.
 - `[predict]` is REQUIRED and ONLY allowed when `meta.archetype == "predict"`. Set `code` and `ast_rules` to `null` (`None`).
   - `predict.snippet` must be self-contained executable Python.
   - `answer_mode == "choice"`: non-empty `choices`, 0-based `correct_choice`, `expected_output` null/unused; if `expected_exception` is non-empty the snippet must raise that exact exception class, otherwise it must raise no exception.
-  - `answer_mode == "exact_output"`: `expected_output` must match the snippet's stripped `stdout` and the snippet must raise no exception.
+  - `answer_mode == "exact_output"`: `expected_output` must match the snippet's stripped `stdout` and the snippet must raise no exception. Output MUST be 100% deterministic across processes (`PYTHONHASHSEED` randomizes `set` iteration order—always print `sorted(...)` for sets or use `answer_mode == "choice"`).
   - `answer_mode == "exception"`: `expected_exception` must be the exact exception class name raised by `predict.snippet`.
 - Top-level `[inspect]` (`{"script": "..."}`) is optional on ANY archetype (`implement`, `refactor`, or `predict`).
 """.strip()
