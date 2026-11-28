@@ -240,3 +240,42 @@ def test_write_book_toml_and_chapter_pack_roundtrip(tmp_path: Path) -> None:
     )
     ch2_dir = write_chapter_pack(chapter_prefixed, lesson_md, [("01-box.toml", drill)], tmp_path)
     assert ch2_dir == tmp_path / "chapters" / "ch02-data-model"
+
+
+def test_write_chapter_pack_removes_orphaned_drill_tomls(tmp_path: Path) -> None:
+    chapter = ChapterMeta(
+        id="ch01",
+        number=1,
+        title="Sample Basics",
+        slug="ch01-sample-basics",
+        source_file="1. Sample Basics _ Book.pdf",
+        concepts=[ConceptSpec(tag="basics", title="Basics", prerequisites=[])],
+        drills=["01-box.toml"],
+    )
+    drill = DrillSpec.model_validate(
+        {
+            "schema_version": 1,
+            "meta": {
+                "id": "ch01-01-box",
+                "title": "Box",
+                "concept_tag": "basics",
+                "archetype": "implement",
+                "difficulty": 1,
+                "book_section": "Boxes",
+            },
+            "prompt": {"statement": "Implement Box."},
+            "code": {
+                "starter_code": "class Box:\n    pass\n",
+                "solution_code": "class Box:\n    def __len__(self):\n        return 0\n",
+                "test_code": ">>> len(Box())\n0\n",
+            },
+        }
+    )
+    ch_dir = write_chapter_pack(chapter, "# Ch1\n", [("01-box.toml", drill)], tmp_path)
+    stale_file = ch_dir / "drills" / "99-stale-orphan.toml"
+    stale_file.write_text("schema_version = 1\n", encoding="utf-8")
+    assert stale_file.is_file()
+
+    write_chapter_pack(chapter, "# Ch1\n", [("01-box.toml", drill)], tmp_path)
+    assert not stale_file.exists()
+    assert (ch_dir / "drills" / "01-box.toml").is_file()

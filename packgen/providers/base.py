@@ -32,6 +32,7 @@ _NON_TRANSIENT_ERROR_NAMES = frozenset(
         "UnprocessableEntityError",
         "ClientError",
         "ValidationError",
+        "JSONDecodeError",
     }
 )
 
@@ -84,6 +85,10 @@ class UsageStats:
 
 class ProviderError(RuntimeError):
     """Raised when an LLM provider is misconfigured or fails to produce a valid output."""
+
+
+class StructuredOutputError(ProviderError):
+    """Raised when a provider returns malformed, empty, refused, or schema-invalid output."""
 
 
 @runtime_checkable

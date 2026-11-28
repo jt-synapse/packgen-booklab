@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, TypeVar
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from packgen.providers.base import (
     ProviderError,
+    StructuredOutputError,
     UsageStats,
     extract_json_payload,
     retry_with_backoff,
@@ -80,11 +82,11 @@ class GeminiProvider:
 
         text = getattr(resp, "text", None)
         if not isinstance(text, str) or not text.strip():
-            raise ProviderError("Gemini returned an empty response body.")
+            raise StructuredOutputError("Gemini returned an empty response body.")
 
         try:
             return response_model.model_validate_json(extract_json_payload(text))
-        except ValidationError as exc:
-            raise ProviderError(
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise StructuredOutputError(
                 f"Gemini returned invalid JSON for {response_model.__name__}: {exc}"
             ) from exc

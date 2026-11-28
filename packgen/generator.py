@@ -21,10 +21,11 @@ from packgen.prompts import (
     build_drill_repair_prompts,
     build_pass1_prompts,
     build_pass2_drill_prompts,
+    build_pass2_schema_repair_prompts,
     build_snippet_repair_prompts,
     format_harness_diagnostics,
 )
-from packgen.providers.base import LLMProvider
+from packgen.providers.base import LLMProvider, StructuredOutputError
 from packgen.schemas import (
     BookManifest,
     BookMeta,
@@ -129,6 +130,43 @@ def _safe_drill_slug(slug: str) -> str:
     return cleaned or "drill"
 
 
+def _strip_markdown_code_fences(code: str) -> str:
+    """Strip accidental outer markdown triple-backtick fences from generated code."""
+    stripped = code.strip()
+    if not stripped.startswith("```"):
+        return code
+    lines = stripped.splitlines()
+    if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
+        return "\n".join(lines[1:-1])
+    return code
+
+
+def _normalize_generated_drill(
+    drill: DrillSpec,
+    drill_id: str,
+    plan_item: DrillPlanItem,
+) -> DrillSpec:
+    """Enforce canonical drill_id and propagate planned optional_packages onto DrillMeta."""
+    meta_updates: dict[str, Any] = {}
+    if drill.meta.id != drill_id:
+        meta_updates["id"] = drill_id
+
+    if plan_item.optional_packages:
+        merged_pkgs = list(
+            dict.fromkeys(
+                pkg.strip()
+                for pkg in [*drill.meta.optional_packages, *plan_item.optional_packages]
+                if pkg.strip()
+            )
+        )
+        if merged_pkgs != drill.meta.optional_packages:
+            meta_updates["optional_packages"] = merged_pkgs
+
+    if not meta_updates:
+        return drill
+    return drill.model_copy(update={"meta": drill.meta.model_copy(update=meta_updates)})
+
+
 def _has_non_empty_panel(inspect_panels: dict[str, Any] | None) -> bool:
     if not inspect_panels:
         return False
@@ -202,8 +240,18 @@ def _verify_and_repair_lesson_snippets(
         repaired_ok = False
         for _ in range(config.max_retries):
             rep_sys, rep_usr = build_snippet_repair_prompts(current_snippet, res)
-            repaired = provider.generate_structured(rep_sys, rep_usr, RepairedSnippet)
-            candidate_code = repaired.code
+            try:
+                repaired = provider.generate_structured(rep_sys, rep_usr, RepairedSnippet)
+            except StructuredOutputError as exc:
+                res = HarnessResult(
+                    mode="snippet",
+                    passed=False,
+                    python_version=res.python_version,
+                    duration_ms=0.0,
+                    error=f"Structured output validation failed for RepairedSnippet: {exc}",
+                )
+                continue
+            candidate_code = _strip_markdown_code_fences(repaired.code)
             res = verifier.verify_snippet(
                 code=candidate_code,
                 requires=current_snippet.requires,
@@ -255,9 +303,19 @@ def _verify_drill_candidate(
     drill: DrillSpec,
     verifier: Verifier,
     config: GenerateConfig,
+    expected_archetype: Literal["implement", "refactor", "predict"] | None = None,
 ) -> _GateOutcome:
     """Run all deterministic verification gates for a candidate DrillSpec."""
     archetype = drill.meta.archetype
+    if expected_archetype is not None and archetype != expected_archetype:
+        return _GateOutcome(
+            passed=False,
+            failure_reason=(
+                f"meta.archetype mismatch: expected {expected_archetype!r} from drill plan, "
+                f"got {archetype!r}; regenerate with meta.archetype={expected_archetype!r}"
+            ),
+        )
+
     primary_mode: Literal["predict", "solution"] = (
         "predict" if archetype == "predict" else "solution"
     )
@@ -327,6 +385,7 @@ def _try_load_verified_existing_drill(
     drill_path: Path,
     verifier: Verifier,
     config: GenerateConfig,
+    expected_archetype: Literal["implement", "refactor", "predict"] | None = None,
 ) -> DrillSpec | None:
     """Load an existing drill TOML and return it only if it passes all gates."""
     if not drill_path.is_file():
@@ -337,7 +396,9 @@ def _try_load_verified_existing_drill(
     except (OSError, tomllib.TOMLDecodeError, ValueError):
         return None
 
-    gate = _verify_drill_candidate(drill, verifier, config)
+    gate = _verify_drill_candidate(
+        drill, verifier, config, expected_archetype=expected_archetype
+    )
     return drill if gate.passed else None
 
 
@@ -346,16 +407,21 @@ def _quarantine_drill(
     chapter_id: str,
     chapter_dir_name: str,
     fname: str,
-    drill: DrillSpec,
+    drill_id: str,
+    drill: DrillSpec | None,
     gate: _GateOutcome,
     attempts_history: list[dict[str, Any]],
 ) -> None:
     failed_dir = work_dir / "failed" / chapter_dir_name
     failed_dir.mkdir(parents=True, exist_ok=True)
-    write_drill_toml(drill, failed_dir / fname)
+    toml_path = failed_dir / fname
+    if drill is not None:
+        write_drill_toml(drill, toml_path)
+    elif toml_path.is_file():
+        toml_path.unlink()
 
     diag_payload = {
-        "drill_id": drill.meta.id,
+        "drill_id": drill.meta.id if drill is not None else drill_id,
         "filename": fname,
         "chapter_id": chapter_id,
         "chapter_dir_name": chapter_dir_name,
@@ -418,7 +484,7 @@ def _generate_or_repair_drill(
     verifier: Verifier,
     config: GenerateConfig,
     python_version: str,
-) -> tuple[DrillSpec, _GateOutcome, list[dict[str, Any]], int]:
+) -> tuple[DrillSpec | None, _GateOutcome, list[dict[str, Any]], int]:
     """Synthesize a single drill and run bounded targeted repair on recoverable failures."""
     p2_sys, p2_usr = build_pass2_drill_prompts(
         plan_item=plan_item,
@@ -428,10 +494,21 @@ def _generate_or_repair_drill(
         profile=config.profile,
         python_version=python_version,
     )
-    drill = provider.generate_structured(p2_sys, p2_usr, DrillSpec)
-    gate = _verify_drill_candidate(drill, verifier, config)
     attempts_history: list[dict[str, Any]] = []
     repaired_delta = 0
+    drill: DrillSpec | None = None
+
+    try:
+        candidate = provider.generate_structured(p2_sys, p2_usr, DrillSpec)
+        drill = _normalize_generated_drill(candidate, drill_id, plan_item)
+        gate = _verify_drill_candidate(
+            drill, verifier, config, expected_archetype=plan_item.archetype
+        )
+    except StructuredOutputError as exc:
+        gate = _GateOutcome(
+            passed=False,
+            failure_reason=f"Structured output validation failed for DrillSpec: {exc}",
+        )
 
     if not gate.passed and not gate.quarantine_immediately:
         for retry_idx in range(config.max_retries):
@@ -444,13 +521,34 @@ def _generate_or_repair_drill(
                     ),
                 }
             )
-            rep_sys, rep_usr = build_drill_repair_prompts(
-                drill=drill,
-                failure_reason=gate.failure_reason,
-                harness_result=gate.harness_result,
-            )
-            drill = provider.generate_structured(rep_sys, rep_usr, DrillSpec)
-            gate = _verify_drill_candidate(drill, verifier, config)
+            if drill is not None:
+                rep_sys, rep_usr = build_drill_repair_prompts(
+                    drill=drill,
+                    failure_reason=gate.failure_reason,
+                    harness_result=gate.harness_result,
+                    expected_archetype=plan_item.archetype,
+                )
+            else:
+                rep_sys, rep_usr = build_pass2_schema_repair_prompts(
+                    p2_sys=p2_sys,
+                    p2_usr=p2_usr,
+                    drill_id=drill_id,
+                    expected_archetype=plan_item.archetype,
+                    validation_error=gate.failure_reason,
+                )
+            try:
+                candidate = provider.generate_structured(rep_sys, rep_usr, DrillSpec)
+                drill = _normalize_generated_drill(candidate, drill_id, plan_item)
+                gate = _verify_drill_candidate(
+                    drill, verifier, config, expected_archetype=plan_item.archetype
+                )
+            except StructuredOutputError as exc:
+                gate = _GateOutcome(
+                    passed=False,
+                    failure_reason=f"Structured output validation failed for DrillSpec: {exc}",
+                )
+                continue
+
             if gate.passed:
                 repaired_delta = 1
                 break
@@ -659,7 +757,10 @@ def _build_chapter(
 
         if config.resume:
             existing_drill = _try_load_verified_existing_drill(
-                existing_path, verifier, config
+                existing_path,
+                verifier,
+                config,
+                expected_archetype=plan_item.archetype,
             )
             if existing_drill is not None:
                 verified_pairs.append((fname, existing_drill))
@@ -680,7 +781,9 @@ def _build_chapter(
         repaired_count += drill_repaired
 
         if gate.passed:
+            assert drill is not None
             _clear_stale_quarantine(config.work_dir, chapter_dir_name, fname)
+            write_drill_toml(drill, existing_path)
             verified_pairs.append((fname, drill))
             verified_drills.append(fname)
         else:
@@ -691,6 +794,7 @@ def _build_chapter(
                 chapter_id=chapter_id,
                 chapter_dir_name=chapter_dir_name,
                 fname=fname,
+                drill_id=drill_id,
                 drill=drill,
                 gate=gate,
                 attempts_history=attempts_history,

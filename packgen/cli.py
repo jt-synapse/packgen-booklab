@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from typing import Annotated, NoReturn, cast
@@ -41,6 +42,12 @@ def _parse_chapters_or_exit(console: Console, chapters: str | None) -> set[int] 
         return parse_chapter_selection(chapters)
     except ValueError as exc:
         _fail(console, str(exc))
+
+
+def _validate_timeout_or_exit(console: Console, timeout: float) -> None:
+    """Reject non-positive or non-finite --timeout values with exit code 1."""
+    if not math.isfinite(timeout) or timeout <= 0:
+        _fail(console, f"--timeout must be greater than 0 (got {timeout!r}).")
 
 
 def _scan_or_exit(console: Console, pdf_dir: Path) -> BookManifest:
@@ -227,8 +234,12 @@ def generate(
 ) -> None:
     """Generate a verified curriculum pack from textbook chapter PDFs."""
     console = _console()
+    _validate_timeout_or_exit(console, timeout)
     selected = _parse_chapters_or_exit(console, chapters)
     manifest = _scan_or_exit(console, pdf_dir)
+
+    out_dir = out if out is not None else Path("curriculum") / manifest.id
+    resolved_work_dir = work_dir if work_dir is not None else Path(".work") / manifest.id
 
     try:
         book_profile = load_profile(profile)
@@ -238,26 +249,18 @@ def generate(
             base_url=base_url,
             api_key_env=api_key_env,
         )
-    except (FileNotFoundError, ValueError, ProviderError) as exc:
-        _fail(console, str(exc))
-
-    out_dir = out if out is not None else Path("curriculum") / manifest.id
-    resolved_work_dir = work_dir if work_dir is not None else Path(".work") / manifest.id
-
-    config = GenerateConfig(
-        chapters=selected,
-        profile=book_profile,
-        out_dir=out_dir,
-        work_dir=resolved_work_dir,
-        runtime_bin=python_bin,
-        timeout_s=timeout,
-        blueprint_only=blueprint_only,
-        resume=resume,
-        max_retries=max_retries,
-        allow_unverified_optional=allow_unverified_optional,
-    )
-
-    try:
+        config = GenerateConfig(
+            chapters=selected,
+            profile=book_profile,
+            out_dir=out_dir,
+            work_dir=resolved_work_dir,
+            runtime_bin=python_bin,
+            timeout_s=timeout,
+            blueprint_only=blueprint_only,
+            resume=resume,
+            max_retries=max_retries,
+            allow_unverified_optional=allow_unverified_optional,
+        )
         results = generate_book_pack(pdf_dir=pdf_dir, provider=llm_provider, config=config)
     except (FileNotFoundError, ValueError, ProviderError) as exc:
         _fail(console, str(exc))
@@ -314,6 +317,7 @@ def validate(
 ) -> None:
     """Validate an existing curriculum pack offline without making LLM calls."""
     console = _console()
+    _validate_timeout_or_exit(console, timeout)
     selected = _parse_chapters_or_exit(console, chapters)
     report = validate_pack(
         pack_dir=pack_dir,
@@ -349,6 +353,22 @@ def validate(
     console.print(
         f"[bold]Overall:[/bold] {overall} | skipped_optional={report.skipped_optional_count}"
     )
+
+    if not strict_optional and report.skipped_optional_count > 0:
+        console.print(
+            f"[yellow]Warning:[/yellow] Skipped {report.skipped_optional_count} optional "
+            "item(s) due to missing optional packages:"
+        )
+        for ch in report.chapters:
+            for snip in ch.snippets:
+                if snip.status == "skipped_optional":
+                    pkgs = ", ".join(snip.missing_optional_packages)
+                    console.print(f"  - snippet {ch.chapter_dir}/lesson.md#{snip.id}: {pkgs}")
+            for drill in ch.drills:
+                if drill.status == "skipped_optional":
+                    pkgs = ", ".join(drill.missing_optional_packages)
+                    drill_label = drill.id or drill.filename
+                    console.print(f"  - drill {drill_label} ({drill.filename}): {pkgs}")
 
     if report.errors:
         console.print("[bold red]Errors:[/bold red]")

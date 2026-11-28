@@ -165,6 +165,11 @@ def write_chapter_pack(
     )
     (chapter_dir / "lesson.md").write_text(lesson_md, encoding="utf-8")
 
+    expected_fnames = {fname for fname, _ in drills}
+    for stale_path in drills_dir.glob("*.toml"):
+        if stale_path.name not in expected_fnames:
+            stale_path.unlink()
+
     for fname, drill in drills:
         write_drill_toml(drill, drills_dir / fname)
 

@@ -145,7 +145,10 @@ def test_cli_validate_missing_optional_default_vs_strict(tmp_path: Path) -> None
 
     relaxed = runner.invoke(app, ["validate", str(pack)])
     assert relaxed.exit_code == 0
-    assert "1" in relaxed.stdout
+    assert "skipped_optional=1" in relaxed.stdout
+    assert "Warning:" in relaxed.stdout
+    assert "ch01-01-implement-box" in relaxed.stdout
+    assert "nonexistent_pkg_999" in relaxed.stdout
 
     strict = runner.invoke(app, ["validate", str(pack), "--strict-optional"])
     assert strict.exit_code == 1
@@ -203,7 +206,7 @@ def test_cli_generate_runs_with_mock_provider(tmp_path: Path, monkeypatch: Any) 
                 concepts=[ConceptSpec(tag="seq-protocol", title="Sequence Protocol")],
                 lesson_md=(
                     "# Data Model\n\n"
-                    "```python runnable id=demo\n"
+                    '```python runnable id="demo"\n'
                     "print('ok')\n"
                     "```\n"
                 ),
@@ -340,4 +343,25 @@ def test_cli_generate_blueprint_only_with_explicit_dirs(
     assert res.exit_code == 0, res.stdout
     assert (work_dir / "blueprints" / "ch01-data-model.json").is_file()
     assert not (out_dir / "book.toml").exists()
+
+
+def test_cli_rejects_non_positive_timeout_cleanly(tmp_path: Path) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_sample_chapter_pdf(pdf_dir / "01. Data Model _ Demo Book.pdf")
+
+    for bad_timeout in ("0", "-2"):
+        val_res = runner.invoke(
+            app, ["validate", str(SAMPLE_PACK), "--timeout", bad_timeout]
+        )
+        assert val_res.exit_code == 1
+        assert "timeout" in val_res.stdout.lower()
+        assert "ValidationError" not in val_res.stdout
+
+        gen_res = runner.invoke(
+            app, ["generate", str(pdf_dir), "--timeout", bad_timeout]
+        )
+        assert gen_res.exit_code == 1
+        assert "timeout" in gen_res.stdout.lower()
+        assert "ValidationError" not in gen_res.stdout
 

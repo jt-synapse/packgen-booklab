@@ -228,3 +228,43 @@ def test_validate_chapter_filter_and_missing_files(tmp_path: Path) -> None:
     missing_book_report = validate_pack(tmp_path / "does-not-exist")
     assert missing_book_report.passed is False
     assert len(missing_book_report.errors) >= 1
+
+
+def test_validate_rejects_zero_test_implement_and_refactor_drills(tmp_path: Path) -> None:
+    pack = tmp_path / "pack"
+    shutil.copytree(SAMPLE_PACK, pack)
+
+    impl_file = pack / "chapters/ch01-sample-basics/drills/01-implement-box.toml"
+    impl_text = impl_file.read_text(encoding="utf-8")
+    impl_file.write_text(
+        impl_text.split('test_code = """')[0]
+        + 'test_code = """\n# comment-only test_code\n"""\n\n[inspect]\n'
+        + impl_text.split("[inspect]\n", 1)[1],
+        encoding="utf-8",
+    )
+
+    ref_file = pack / "chapters/ch01-sample-basics/drills/02-refactor-squares.toml"
+    ref_text = ref_file.read_text(encoding="utf-8")
+    ref_file.write_text(
+        ref_text.split('test_code = """')[0]
+        + 'test_code = """\n# zero tests here\n"""\n\n[ast_rules]\n'
+        + ref_text.split("[ast_rules]\n", 1)[1],
+        encoding="utf-8",
+    )
+
+    report = validate_pack(pack)
+    assert report.passed is False
+
+    impl_item = next(
+        d for d in report.chapters[0].drills if d.filename == "01-implement-box.toml"
+    )
+    ref_item = next(
+        d for d in report.chapters[0].drills if d.filename == "02-refactor-squares.toml"
+    )
+    assert impl_item.status == "failed"
+    assert impl_item.solution_passed is False
+    assert any("0 tests" in e for e in impl_item.errors)
+
+    assert ref_item.status == "failed"
+    assert ref_item.solution_passed is False
+    assert any("0 tests" in e for e in ref_item.errors)

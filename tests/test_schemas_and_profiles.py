@@ -358,3 +358,53 @@ def test_load_builtin_profiles_and_custom_path(tmp_path: Path) -> None:
     # Structured output JSON schemas generate cleanly for LLM providers
     assert "properties" in DrillSpec.model_json_schema()
     assert "properties" in ChapterBlueprint.model_json_schema()
+
+
+def test_difficulty_validator_accepts_1_to_3_and_rejects_invalid_or_bool() -> None:
+    base_plan = {
+        "slug": "box",
+        "title": "Box",
+        "concept_tag": "seq",
+        "archetype": "implement",
+        "section_ids": ["S01"],
+        "learning_objective": "Obj",
+    }
+    base_meta = {
+        "schema_version": 1,
+        "meta": {
+            "id": "ch01-01-box",
+            "title": "Box",
+            "concept_tag": "seq",
+            "archetype": "implement",
+            "book_section": "Sec",
+        },
+        "prompt": {"statement": "Do it."},
+        "code": {
+            "starter_code": "pass",
+            "solution_code": "x = 1",
+            "test_code": ">>> x\n1\n",
+        },
+    }
+
+    for valid in (1, 2, 3):
+        assert DrillPlanItem.model_validate({**base_plan, "difficulty": valid}).difficulty == valid
+        drill = DrillSpec.model_validate(
+            {**base_meta, "meta": {**base_meta["meta"], "difficulty": valid}}
+        )
+        assert drill.meta.difficulty == valid
+
+    for invalid in (0, 4, -1, True, False, "1", 1.5):
+        with pytest.raises(ValidationError):
+            DrillPlanItem.model_validate({**base_plan, "difficulty": invalid})
+        with pytest.raises(ValidationError):
+            DrillSpec.model_validate(
+                {**base_meta, "meta": {**base_meta["meta"], "difficulty": invalid}}
+            )
+
+    bp_schema = ChapterBlueprint.model_json_schema()
+    plan_diff_schema = bp_schema["$defs"]["DrillPlanItem"]["properties"]["difficulty"]
+    assert plan_diff_schema == {"title": "Difficulty", "type": "integer"}
+
+    drill_schema = DrillSpec.model_json_schema()
+    meta_diff_schema = drill_schema["$defs"]["DrillMeta"]["properties"]["difficulty"]
+    assert meta_diff_schema == {"title": "Difficulty", "type": "integer"}

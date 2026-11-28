@@ -382,6 +382,15 @@ def _validate_chapter_drill(
     if not primary_res.passed:
         drill_errors.append(_summarize_failure(f"{label} ({primary_mode})", primary_res))
 
+    has_zero_tests = archetype in ("implement", "refactor") and (
+        primary_res.test_results is None or primary_res.test_results.total <= 0
+    )
+    if has_zero_tests:
+        drill_errors.append(
+            f"{label}: solution_code executed 0 tests; code.test_code must contain "
+            "at least one doctest, assert, or test_* function"
+        )
+
     inspect_ok: bool | None = None
     if drill.inspect is not None:
         inspect_ok = _has_non_empty_panel(primary_res.inspect_panels)
@@ -407,7 +416,7 @@ def _validate_chapter_drill(
             id=drill.meta.id,
             archetype=archetype,
             status=status,
-            solution_passed=primary_res.passed,
+            solution_passed=primary_res.passed and not has_zero_tests,
             starter_failed=starter_failed,
             inspect_ok=inspect_ok,
             errors=drill_errors,

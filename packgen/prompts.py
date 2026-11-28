@@ -46,6 +46,7 @@ Python 3.14-Safe Bytecode Rules (Mandatory):
 _ARCHETYPE_TABLE_RULES = """
 Locked v1 `DrillSpec` Schema & Archetype Table Rules (Mandatory):
 - `schema_version` MUST be `1`.
+- `meta.difficulty` MUST be integer `1`, `2`, or `3`.
 - `[meta]` and `[prompt]` are required on ALL archetypes.
 - `[code]` (`starter_code`, `solution_code`, `test_code`) is REQUIRED and ONLY allowed when `meta.archetype` is `"implement"` or `"refactor"`. Set `predict` to `null` (`None`).
   - Starter-Must-Fail Rule: `code.starter_code` MUST fail verification (either by failing `code.test_code` or by violating `[ast_rules]`). Never emit a pre-solved `starter_code`.
@@ -140,6 +141,7 @@ def build_pass1_prompts(
         f"(target mix: {mix_desc}; available inspector kinds: {inspectors_desc}).\n"
         "   - Each item MUST reference matching `section_ids` from the `<!-- section: SXX | pages: ... -->` markers in the chapter IR.\n"
         "   - Keep `slug` lowercase kebab-case without a leading number prefix.\n"
+        "   - Keep `difficulty` as integer `1` (intro), `2` (intermediate), or `3` (advanced).\n"
         "   - For `refactor` drills, describe the intended structural rule in `ast_rule_intent`.\n\n"
         f"{_PYTHON_314_BYTECODE_RULES}"
     )
@@ -236,14 +238,17 @@ def build_drill_repair_prompts(
     drill: DrillSpec,
     failure_reason: str,
     harness_result: HarnessResult | None,
+    expected_archetype: str | None = None,
 ) -> tuple[str, str]:
     """Build (system_prompt, user_prompt) for targeted repair of a failing DrillSpec."""
+    target_archetype = expected_archetype or drill.meta.archetype
     system_prompt = (
         "You are repairing a single `DrillSpec` that failed deterministic verification.\n"
         "Return a complete, repaired `DrillSpec` JSON object.\n"
         "Rules:\n"
-        "- Preserve `meta.id`, `meta.archetype`, `meta.concept_tag`, and overall pedagogical goal.\n"
+        "- Preserve `meta.id`, `meta.concept_tag`, the required `meta.archetype`, and overall pedagogical goal.\n"
         "- Fix the exact cause of failure reported in the diagnostics:\n"
+        "  - If `meta.archetype` mismatched the plan, restore the required `meta.archetype` and its matching tables (`code`/`ast_rules` vs `predict`).\n"
         "  - If `solution_code` failed tests or AST rules, fix `solution_code`, `test_code`, or `ast_rules`.\n"
         "  - If `starter_code` unexpectedly passed verification (pre-solved starter), update `starter_code` so it clearly fails `test_code` or violates `ast_rules`.\n"
         "  - If `[predict]` mismatched `expected_output` or `expected_exception`, align `predict` fields with the snippet's actual runtime behavior.\n"
@@ -254,9 +259,28 @@ def build_drill_repair_prompts(
     )
 
     user_prompt = (
-        f"Drill `{drill.meta.id}` (archetype={drill.meta.archetype}) failed verification.\n"
+        f"Drill `{drill.meta.id}` (required meta.archetype={target_archetype!r}, "
+        f"current meta.archetype={drill.meta.archetype!r}) failed verification.\n"
         f"Failure Reason: {failure_reason}\n\n"
         f"Harness Diagnostics:\n{format_harness_diagnostics(harness_result)}\n\n"
         f"Current DrillSpec JSON:\n{drill.model_dump_json(indent=2)}"
     )
     return system_prompt, user_prompt
+
+
+def build_pass2_schema_repair_prompts(
+    p2_sys: str,
+    p2_usr: str,
+    drill_id: str,
+    expected_archetype: str,
+    validation_error: str,
+) -> tuple[str, str]:
+    """Build (system_prompt, user_prompt) to repair Pass 2 output that failed schema validation."""
+    user_prompt = (
+        f"{p2_usr}\n\n"
+        f"Previous Pass 2 attempt for `{drill_id}` "
+        f"(required meta.archetype={expected_archetype!r}) failed JSON / schema validation:\n"
+        f"{validation_error}\n\n"
+        "Return a valid `DrillSpec` JSON object satisfying all schema and archetype invariants."
+    )
+    return p2_sys, user_prompt

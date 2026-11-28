@@ -12,6 +12,13 @@ def _validate_schema_version_1(value: int) -> int:
     return value
 
 
+def _validate_difficulty(value: Any) -> int:
+    """Enforce integer difficulty in {1, 2, 3} without JSON Schema enum/bounds."""
+    if isinstance(value, bool) or not isinstance(value, int) or value not in (1, 2, 3):
+        raise ValueError(f"difficulty must be integer 1, 2, or 3; got {value!r}")
+    return value
+
+
 class DiscoveredChapter(BaseModel):
     """Metadata for a chapter PDF discovered in a book folder."""
 
@@ -119,12 +126,17 @@ class DrillPlanItem(BaseModel):
     title: str
     concept_tag: str
     archetype: Literal["implement", "refactor", "predict"]
-    difficulty: Literal[1, 2, 3]
+    difficulty: int
     section_ids: list[str]
     learning_objective: str
     ast_rule_intent: str = ""
     inspector_kind: Literal["none", "bytecode", "memory", "unicode"] = "none"
     optional_packages: list[str] = Field(default_factory=list)
+
+    @field_validator("difficulty", mode="before")
+    @classmethod
+    def _check_difficulty(cls, value: Any) -> int:
+        return _validate_difficulty(value)
 
 
 class ChapterBlueprint(BaseModel):
@@ -162,9 +174,14 @@ class DrillMeta(BaseModel):
     title: str
     concept_tag: str
     archetype: Literal["implement", "refactor", "predict"]
-    difficulty: Literal[1, 2, 3]
+    difficulty: int
     book_section: str
     optional_packages: list[str] = Field(default_factory=list)
+
+    @field_validator("difficulty", mode="before")
+    @classmethod
+    def _check_difficulty(cls, value: Any) -> int:
+        return _validate_difficulty(value)
 
 
 class DrillPrompt(BaseModel):

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Literal
 
-from packgen.providers.base import LLMProvider, ProviderError, UsageStats
+from packgen.providers.base import (
+    LLMProvider,
+    ProviderError,
+    StructuredOutputError,
+    UsageStats,
+)
 from packgen.providers.gemini import GeminiProvider
 from packgen.providers.openai_compat import OpenAICompatProvider
 
@@ -13,6 +18,7 @@ __all__ = [
     "LLMProvider",
     "OpenAICompatProvider",
     "ProviderError",
+    "StructuredOutputError",
     "UsageStats",
     "create_provider",
 ]

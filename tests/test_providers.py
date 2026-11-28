@@ -3,17 +3,20 @@
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from packgen.prompts import RepairedSnippet
 from packgen.providers import (
     GeminiProvider,
     LLMProvider,
     OpenAICompatProvider,
     ProviderError,
+    StructuredOutputError,
     UsageStats,
     create_provider,
 )
 from packgen.providers.base import retry_with_backoff
+from packgen.schemas import ChapterBlueprint, DrillSpec
 
 
 class _Mini(BaseModel):
@@ -373,3 +376,148 @@ def test_openai_adapter_uses_chat_completions_parse_when_beta_absent(monkeypatch
     provider = create_provider("openai")
     assert provider.generate_structured("sys", "usr", _Mini) == _Mini(answer="ga-parse-ok")
     assert provider.usage == UsageStats(input_tokens=10, output_tokens=4, calls=1)
+
+
+def test_structured_output_models_accepted_by_real_gemini_and_openai_sdk_offline() -> None:
+    import google.genai._transformers as genai_transformers
+    import google.genai.models as genai_models
+    from google import genai
+    from google.genai import types as genai_types
+    from openai.lib._parsing._completions import type_to_response_format_param
+
+    client = genai.Client(api_key="offline-dummy-key")
+    for model_cls in (ChapterBlueprint, DrillSpec, RepairedSnippet):
+        transformed = genai_transformers.t_schema(client._api_client, model_cls)
+        assert transformed is not None
+
+        cfg = genai_types.GenerateContentConfig(
+            system_instruction="System prompt.",
+            response_mime_type="application/json",
+            response_schema=model_cls,
+        )
+        params = genai_types._GenerateContentParameters(
+            model="gemini-2.5-pro",
+            contents="User prompt.",
+            config=cfg,
+        )
+        mldev_payload = genai_models._GenerateContentParameters_to_mldev(
+            client._api_client, params, None, params
+        )
+        assert "generationConfig" in mldev_payload
+
+        rf_param = type_to_response_format_param(model_cls)
+        assert isinstance(rf_param, dict)
+        assert rf_param["type"] == "json_schema"
+        assert rf_param["json_schema"]["strict"] is True
+
+
+def test_providers_raise_structured_output_error_only_for_output_failures(monkeypatch) -> None:
+    assert issubclass(StructuredOutputError, ProviderError)
+
+    # Gemini: empty text and invalid JSON -> StructuredOutputError; transport -> base ProviderError
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    gemini_responses: list[object] = [
+        SimpleNamespace(text="   ", usage_metadata=None),
+        SimpleNamespace(text='{"wrong": 1}', usage_metadata=None),
+        RuntimeError("401 Unauthorized"),
+    ]
+
+    class FakeGeminiModels:
+        def generate_content(self, *, model, contents, config):
+            item = gemini_responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeGeminiClient:
+        def __init__(self, *, api_key: str):
+            self.models = FakeGeminiModels()
+
+    monkeypatch.setattr("packgen.providers.gemini.genai.Client", FakeGeminiClient)
+    gem = create_provider("gemini")
+
+    with pytest.raises(StructuredOutputError, match="empty"):
+        gem.generate_structured("sys", "usr", _Mini)
+    with pytest.raises(StructuredOutputError, match="invalid JSON"):
+        gem.generate_structured("sys", "usr", _Mini)
+    with pytest.raises(ProviderError) as exc_info:
+        gem.generate_structured("sys", "usr", _Mini)
+    assert type(exc_info.value) is ProviderError
+
+    # OpenAI: ValidationError in parse() -> StructuredOutputError (no fallback);
+    # refusal / empty / invalid JSON -> StructuredOutputError; auth -> base ProviderError
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-key")
+    fallback_calls = {"n": 0}
+    openai_outcomes: list[object] = []
+
+    try:
+        _Mini.model_validate({})
+    except ValidationError as real_val_err:  # pragma: no branch
+        sample_val_err = real_val_err
+
+    openai_outcomes.extend(
+        [
+            sample_val_err,
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(parsed=None, content=None, refusal="unsafe")
+                    )
+                ],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(parsed=None, content="   ", refusal=None)
+                    )
+                ],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(parsed=None, content="not-json", refusal=None)
+                    )
+                ],
+                usage=None,
+            ),
+            RuntimeError("401 Unauthorized"),
+        ]
+    )
+
+    class FakeBetaCompletions:
+        def parse(self, *, model, messages, response_format):
+            item = openai_outcomes.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            fallback_calls["n"] += 1
+            raise AssertionError("Should not fall back on ValidationError")
+
+    class FakeOpenAI:
+        def __init__(self, *, api_key: str, base_url: str | None = None):
+            self.beta = SimpleNamespace(
+                chat=SimpleNamespace(completions=FakeBetaCompletions())
+            )
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr("packgen.providers.openai_compat.openai.OpenAI", FakeOpenAI)
+    oai = create_provider("openai")
+
+    with pytest.raises(StructuredOutputError, match="failed validation"):
+        oai.generate_structured("sys", "usr", _Mini)
+    assert fallback_calls["n"] == 0
+
+    with pytest.raises(StructuredOutputError, match="refused"):
+        oai.generate_structured("sys", "usr", _Mini)
+    with pytest.raises(StructuredOutputError, match="empty"):
+        oai.generate_structured("sys", "usr", _Mini)
+    with pytest.raises(StructuredOutputError, match="invalid JSON"):
+        oai.generate_structured("sys", "usr", _Mini)
+    with pytest.raises(ProviderError) as oai_exc:
+        oai.generate_structured("sys", "usr", _Mini)
+    assert type(oai_exc.value) is ProviderError

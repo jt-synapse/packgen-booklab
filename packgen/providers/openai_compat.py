@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from packgen.providers.base import (
     ProviderError,
+    StructuredOutputError,
     UsageStats,
     extract_json_payload,
     is_transient_error,
@@ -42,6 +43,8 @@ def _is_local_base_url(base_url: str | None) -> bool:
 
 def _should_fallback_to_json_mode(exc: Exception) -> bool:
     """Return True when a structured parse failure indicates lack of strict json_schema support."""
+    if isinstance(exc, (ValidationError, json.JSONDecodeError, StructuredOutputError)):
+        return False
     if is_transient_error(exc):
         return False
 
@@ -150,6 +153,10 @@ class OpenAICompatProvider:
 
         try:
             resp = retry_with_backoff(_invoke_parse)
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise StructuredOutputError(
+                f"OpenAI parsed output failed validation for {response_model.__name__}: {exc}"
+            ) from exc
         except Exception as parse_exc:
             if not _should_fallback_to_json_mode(parse_exc):
                 if isinstance(parse_exc, ProviderError):
@@ -168,12 +175,12 @@ class OpenAICompatProvider:
 
         choices = getattr(resp, "choices", None)
         if not choices:
-            raise ProviderError("OpenAI returned no completion choices.")
+            raise StructuredOutputError("OpenAI returned no completion choices.")
 
         message = choices[0].message
         refusal = getattr(message, "refusal", None)
         if refusal:
-            raise ProviderError(f"Model refused structured output: {refusal}")
+            raise StructuredOutputError(f"Model refused structured output: {refusal}")
 
         parsed = getattr(message, "parsed", None)
         if parsed is not None:
@@ -182,17 +189,17 @@ class OpenAICompatProvider:
             try:
                 return response_model.model_validate(parsed)
             except ValidationError as exc:
-                raise ProviderError(
+                raise StructuredOutputError(
                     f"OpenAI parsed output failed validation for {response_model.__name__}: {exc}"
                 ) from exc
 
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content.strip():
-            raise ProviderError("OpenAI returned an empty message content.")
+            raise StructuredOutputError("OpenAI returned an empty message content.")
 
         try:
             return response_model.model_validate_json(extract_json_payload(content))
-        except ValidationError as exc:
-            raise ProviderError(
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise StructuredOutputError(
                 f"OpenAI returned invalid JSON for {response_model.__name__}: {exc}"
             ) from exc

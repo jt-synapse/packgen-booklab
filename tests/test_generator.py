@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pymupdf
+import pytest
 from pydantic import BaseModel
 
 from packgen.generator import ChapterBuildResult, GenerateConfig, generate_book_pack
@@ -19,7 +20,12 @@ from packgen.prompts import (
     build_pass2_drill_prompts,
     build_snippet_repair_prompts,
 )
-from packgen.providers.base import LLMProvider, UsageStats
+from packgen.providers.base import (
+    LLMProvider,
+    ProviderError,
+    StructuredOutputError,
+    UsageStats,
+)
 from packgen.schemas import (
     BookMeta,
     ChapterBlueprint,
@@ -1237,6 +1243,304 @@ def test_generator_rejects_and_repairs_or_quarantines_zero_test_refactor_drill(
     failed_dir = work_dir / "failed" / results[0].chapter_dir_name
     assert (failed_dir / "02-always-zero-tests.toml").is_file()
     assert (failed_dir / "02-always-zero-tests.toml.diagnostics.json").is_file()
+    assert validate_pack(out_dir, python_bin=sys.executable).passed is True
+
+
+def test_generator_normalizes_id_enforces_archetype_and_propagates_optional_packages(
+    tmp_path: Path,
+) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Normalization _ Sample Book.pdf",
+        "1. Normalization",
+        "S1",
+        "Comprehensions and optional packages.",
+        "S2",
+        "More details.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "norm-book"
+    work_dir = tmp_path / ".work" / "norm-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="listcomps", title="Listcomps", prerequisites=[])],
+        lesson_md='# Norm\n\n```python runnable id="ch01-ex01"\nprint("ok")\n```\n',
+        drill_plans=[
+            DrillPlanItem(
+                slug="squares-comp",
+                title="Refactor Squares",
+                concept_tag="listcomps",
+                archetype="refactor",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Use list comprehension.",
+                ast_rule_intent="Require ListComp, forbid For.",
+            ),
+            DrillPlanItem(
+                slug="opt-merge",
+                title="Optional Merge",
+                concept_tag="listcomps",
+                archetype="implement",
+                difficulty=2,
+                section_ids=["S01"],
+                learning_objective="Use optional package.",
+                optional_packages=["nonexistent_pkg_999"],
+            ),
+        ],
+    )
+
+    refactor_attempts = {"n": 0}
+    repair_prompts: list[str] = []
+
+    def handler(_sys: str, user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is DrillSpec:
+            if "ch01-01-squares-comp" in user or "drifted-id" in user:
+                refactor_attempts["n"] += 1
+                if refactor_attempts["n"] == 1:
+                    # Wrong archetype ("implement" instead of "refactor") + drifted id
+                    return _make_valid_implement_drill("drifted-id-wrong")
+                repair_prompts.append(user)
+                # Repaired to "refactor", still has drifted id which must be normalized
+                return _make_valid_refactor_drill("still-drifted-id")
+            if "ch01-02-opt-merge" in user:
+                # LLM forgot optional_packages in DrillMeta and drifted id
+                return _make_valid_implement_drill("wrong-opt-id", optional_packages=[])
+        raise AssertionError(f"Unexpected call {model}: {user[:120]}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+        max_retries=2,
+        allow_unverified_optional=True,
+    )
+    results = generate_book_pack(pdf_dir, provider, cfg)
+    assert results[0].repaired_count == 1
+    assert results[0].verified_drills == ["01-squares-comp.toml", "02-opt-merge.toml"]
+    assert len(repair_prompts) == 1
+    assert "refactor" in repair_prompts[0].lower()
+
+    ch_dir = out_dir / "chapters" / results[0].chapter_dir_name / "drills"
+    d1 = DrillSpec.model_validate(tomllib.loads((ch_dir / "01-squares-comp.toml").read_text()))
+    assert d1.meta.id == "ch01-01-squares-comp"
+    assert d1.meta.archetype == "refactor"
+
+    d2 = DrillSpec.model_validate(tomllib.loads((ch_dir / "02-opt-merge.toml").read_text()))
+    assert d2.meta.id == "ch01-02-opt-merge"
+    assert d2.meta.optional_packages == ["nonexistent_pkg_999"]
+
+    book_meta = BookMeta.model_validate(
+        tomllib.loads((out_dir / "book.toml").read_text(encoding="utf-8"))
+    )
+    assert "nonexistent_pkg_999" in book_meta.optional_packages
+
+
+def test_generator_catches_structured_output_error_repairs_quarantines_and_strips_fences(
+    tmp_path: Path,
+) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Structured Errors _ Sample Book.pdf",
+        "1. Structured Errors",
+        "S1",
+        "Error handling.",
+        "S2",
+        "Details.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "struct-err-book"
+    work_dir = tmp_path / ".work" / "struct-err-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="basics", title="Basics", prerequisites=[])],
+        lesson_md=(
+            "# Structured Errors\n\n"
+            '```python runnable id="ch01-ex01"\n'
+            "print(1 / 0)\n"
+            "```\n\n"
+            '```python runnable id="ch01-ex02"\n'
+            "print(undefined_var)\n"
+            "```\n"
+        ),
+        drill_plans=[
+            DrillPlanItem(
+                slug="recovers-schema",
+                title="Recovers Schema",
+                concept_tag="basics",
+                archetype="implement",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="Recover from StructuredOutputError.",
+            ),
+            DrillPlanItem(
+                slug="always-schema-error",
+                title="Always Schema Error",
+                concept_tag="basics",
+                archetype="predict",
+                difficulty=2,
+                section_ids=["S02"],
+                learning_objective="Never returns valid JSON.",
+            ),
+        ],
+    )
+
+    snip1_attempts = {"n": 0}
+    drill1_attempts = {"n": 0}
+    drill2_attempts = {"n": 0}
+    drill1_repair_users: list[str] = []
+
+    def handler(_sys: str, user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is RepairedSnippet:
+            if "ch01-ex01" in user:
+                snip1_attempts["n"] += 1
+                if snip1_attempts["n"] == 1:
+                    raise StructuredOutputError("Invalid JSON in RepairedSnippet")
+                # Also wrapped in markdown fences -> must be stripped before verify/save
+                return RepairedSnippet(code="```python\nprint(10 // 2)\n```")
+            if "ch01-ex02" in user:
+                raise StructuredOutputError("Always invalid RepairedSnippet")
+        if model is DrillSpec:
+            if "ch01-01-recovers-schema" in user:
+                drill1_attempts["n"] += 1
+                if drill1_attempts["n"] == 1:
+                    raise StructuredOutputError("difficulty must be 1, 2, or 3; got 9")
+                drill1_repair_users.append(user)
+                return _make_valid_implement_drill("ch01-01-recovers-schema")
+            if "ch01-02-always-schema-error" in user:
+                drill2_attempts["n"] += 1
+                raise StructuredOutputError("Model refused structured output")
+        raise AssertionError(f"Unexpected call {model}: {user[:120]}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+        max_retries=2,
+    )
+    results = generate_book_pack(pdf_dir, provider, cfg)
+    assert len(results) == 1
+    res = results[0]
+    assert res.verified_drills == ["01-recovers-schema.toml"]
+    assert res.quarantined_drills == ["02-always-schema-error.toml"]
+    # 1 snippet repair + 1 drill repair = 2
+    assert res.repaired_count == 2
+    assert len(drill1_repair_users) == 1
+    assert "difficulty must be 1, 2, or 3" in drill1_repair_users[0]
+    assert drill2_attempts["n"] == 3  # 1 initial + 2 retries
+
+    lesson_text = (out_dir / "chapters" / res.chapter_dir_name / "lesson.md").read_text(
+        encoding="utf-8"
+    )
+    assert 'id="ch01-ex01"' in lesson_text
+    assert "```python\nprint(10 // 2)" not in lesson_text
+    assert "print(10 // 2)" in lesson_text
+    # ex02 exhausted StructuredOutputError retries and was downgraded cleanly
+    assert 'id="ch01-ex02"' not in lesson_text
+    assert "print(undefined_var)" in lesson_text
+
+    failed_dir = work_dir / "failed" / res.chapter_dir_name
+    diag_path = failed_dir / "02-always-schema-error.toml.diagnostics.json"
+    assert diag_path.is_file()
+    assert not (failed_dir / "02-always-schema-error.toml").exists()
+    diag = json.loads(diag_path.read_text(encoding="utf-8"))
+    assert diag["drill_id"] == "ch01-02-always-schema-error"
+    assert "refused" in diag["failure_reason"].lower()
+    assert len(diag["attempts"]) == 3
+
+    assert validate_pack(out_dir, python_bin=sys.executable).passed is True
+
+
+def test_generator_persists_verified_drills_incrementally_for_resume(tmp_path: Path) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _create_two_section_pdf(
+        pdf_dir / "1. Incremental _ Sample Book.pdf",
+        "1. Incremental",
+        "S1",
+        "First.",
+        "S2",
+        "Second.",
+    )
+
+    profile = load_profile("generic-python")
+    out_dir = tmp_path / "curriculum" / "inc-book"
+    work_dir = tmp_path / ".work" / "inc-book"
+
+    bp = ChapterBlueprint(
+        chapter_id="ch01",
+        concepts=[ConceptSpec(tag="basics", title="Basics", prerequisites=[])],
+        lesson_md='# Inc\n\n```python runnable id="ch01-ex01"\nprint("ok")\n```\n',
+        drill_plans=[
+            DrillPlanItem(
+                slug="first-box",
+                title="First Box",
+                concept_tag="basics",
+                archetype="implement",
+                difficulty=1,
+                section_ids=["S01"],
+                learning_objective="First drill.",
+            ),
+            DrillPlanItem(
+                slug="second-refactor",
+                title="Second Refactor",
+                concept_tag="basics",
+                archetype="refactor",
+                difficulty=1,
+                section_ids=["S02"],
+                learning_objective="Second drill.",
+            ),
+        ],
+    )
+
+    should_fail_second = {"flag": True}
+    drill1_calls = {"n": 0}
+
+    def handler(_sys: str, user: str, model: type[BaseModel], _idx: int) -> BaseModel:
+        if model is ChapterBlueprint:
+            return bp
+        if model is DrillSpec:
+            if "ch01-01-first-box" in user:
+                drill1_calls["n"] += 1
+                return _make_valid_implement_drill("ch01-01-first-box")
+            if "ch01-02-second-refactor" in user:
+                if should_fail_second["flag"]:
+                    raise ProviderError("Simulated network failure mid-chapter")
+                return _make_valid_refactor_drill("ch01-02-second-refactor")
+        raise AssertionError(f"Unexpected call {model}")
+
+    provider = FakeLLMProvider(handler)
+    cfg = GenerateConfig(
+        profile=profile,
+        out_dir=out_dir,
+        work_dir=work_dir,
+        runtime_bin=sys.executable,
+    )
+
+    with pytest.raises(ProviderError, match="Simulated network failure"):
+        generate_book_pack(pdf_dir, provider, cfg)
+
+    first_drill_path = out_dir / "chapters" / "ch01-incremental" / "drills" / "01-first-box.toml"
+    assert first_drill_path.is_file()
+    assert drill1_calls["n"] == 1
+
+    should_fail_second["flag"] = False
+    res = generate_book_pack(pdf_dir, provider, cfg.model_copy(update={"resume": True}))
+    assert drill1_calls["n"] == 1  # Reused incrementally persisted drill with 0 extra LLM calls
+    assert res[0].verified_drills == ["01-first-box.toml", "02-second-refactor.toml"]
     assert validate_pack(out_dir, python_bin=sys.executable).passed is True
 
 
